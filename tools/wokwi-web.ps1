@@ -1,26 +1,37 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-    Prepares a flat folder to upload to wokwi.com without the Modest IoT library.
+    Prepares a self-contained firmware folder for wokwi.com or the Arduino IDE, without the
+    Modest IoT library.
 
 .DESCRIPTION
-    Copies the application sources, diagram.json and only the Modest IoT Nano Framework
-    files the firmware reaches through its #include directives (followed transitively,
-    each header with its .cpp) into wokwi-web\. Framework includes written as <File.h> are
-    rewritten to "File.h" so Wokwi compiles the local copies instead of looking for the
-    library. libraries.txt only lists Adafruit NeoPixel.
+    Copies the application sources and only the Modest IoT Nano Framework files the firmware
+    reaches through its #include directives (followed transitively, each header with its
+    .cpp). Framework includes written as <File.h> are rewritten to "File.h" so the local
+    copies are compiled instead of the library.
 
-    Provisioning.h is copied too (created from the template when missing): set the tunnel
-    URL in it before running the script.
+    By default it writes wokwi-web\ with diagram.json and a libraries.txt that only lists
+    Adafruit NeoPixel. With -ArduinoIde it writes arduino-ide\IceTrack\IceTrack.ino, the
+    layout the Arduino IDE requires (the main .ino named like its folder).
+
+    Provisioning.h is copied too (created from the template when missing): set its values
+    before running the script.
 
 .PARAMETER FrameworkPath
     Folder of the modest-iot-nano-framework repository. Defaults to the sibling folder.
 
+.PARAMETER ArduinoIde
+    Writes the Arduino IDE sketch folder instead of the wokwi.com folder.
+
 .EXAMPLE
     .\tools\wokwi-web.ps1
+
+.EXAMPLE
+    .\tools\wokwi-web.ps1 -ArduinoIde
 #>
 param(
-    [string]$FrameworkPath = ""
+    [string]$FrameworkPath = "",
+    [switch]$ArduinoIde
 )
 
 $ErrorActionPreference = "Stop"
@@ -40,11 +51,14 @@ if (-not (Test-Path $provisioning)) {
     Write-Warning "Created Provisioning.h from the template. Set EDGE_BASE_URL and run the script again."
 }
 
-$output = Join-Path $root "wokwi-web"
-if (Test-Path $output) {
-    Remove-Item $output -Recurse -Force
+if ($ArduinoIde) {
+    $output = Join-Path $root "arduino-ide\IceTrack"
+} else {
+    $output = Join-Path $root "wokwi-web"
 }
+# Empty the folder instead of deleting it: the Arduino IDE keeps the folder open
 New-Item -ItemType Directory -Force -Path $output | Out-Null
+Get-ChildItem -Path $output -Force | Remove-Item -Recurse -Force
 
 $includePattern = '^\s*#\s*include\s*[<"]([^>"]+)[>"]'
 $frameworkFiles = @{}
@@ -88,14 +102,18 @@ function Copy-Source([string]$source, [string]$destination) {
 }
 
 foreach ($file in $applicationFiles) {
-    Copy-Source $file.FullName (Join-Path $output $file.Name)
+    # The Arduino IDE requires the main sketch to be named like its folder
+    $name = if ($ArduinoIde -and $file.Name -eq "sketch.ino") { "IceTrack.ino" } else { $file.Name }
+    Copy-Source $file.FullName (Join-Path $output $name)
 }
 foreach ($name in ($needed | Sort-Object)) {
     Copy-Source $frameworkFiles[$name] (Join-Path $output $name)
 }
-Copy-Item (Join-Path $root "diagram.json") $output
-[System.IO.File]::WriteAllText((Join-Path $output "libraries.txt"), "Adafruit NeoPixel`n",
-    (New-Object System.Text.UTF8Encoding($false)))
+if (-not $ArduinoIde) {
+    Copy-Item (Join-Path $root "diagram.json") $output
+    [System.IO.File]::WriteAllText((Join-Path $output "libraries.txt"), "Adafruit NeoPixel`n",
+        (New-Object System.Text.UTF8Encoding($false)))
+}
 
 $total = (Get-ChildItem -Path $output -File).Count
 Write-Host "Application files : $($applicationFiles.Count)"

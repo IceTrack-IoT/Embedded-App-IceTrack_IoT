@@ -167,6 +167,29 @@ cada vez que cambies el firmware, el framework o la URL del túnel.
    ```
 3. `.\tools\build.ps1 -Upload -Port COMx` y abre el monitor serie a 115200 baudios.
 
+## Cargar con el Arduino IDE
+
+El IDE exige que el `.ino` se llame como su carpeta, y la librería publicada (1.3.0) no sirve
+para el DHT22 de Wokwi, así que se usa una carpeta autosuficiente con el firmware y los
+archivos del framework que necesita:
+
+1. **Core ESP32:** en *Archivo → Preferencias → URLs adicionales de gestor de tarjetas* agrega
+   `https://espressif.github.io/arduino-esp32/package_esp32_index.json`; en el *Gestor de
+   tarjetas* instala **esp32 de Espressif Systems**, versión **3.x**.
+2. **Librería:** en el *Gestor de librerías* instala **Adafruit NeoPixel**. No hace falta
+   instalar Modest-IoT-Nano-Framework.
+3. **Aprovisionamiento:** edita `Provisioning.h` en esta carpeta (`SIMULATION = false`, Wi-Fi,
+   `EDGE_BASE_URL` y la clave `it_dev_...`).
+4. **Generar la carpeta:** `.\tools\wokwi-web.ps1 -ArduinoIde` crea `arduino-ide\IceTrack\`.
+5. **Abrir:** en el IDE, *Archivo → Abrir* → `arduino-ide\IceTrack\IceTrack.ino`.
+6. **Placa y puerto:** *Herramientas → Placa → esp32 → DOIT ESP32 DEVKIT V1* y el puerto COM
+   del ESP32 (si no aparece, instala el driver CH340 o CP210x según el chip USB de la placa).
+7. **Subir** y abrir el *Monitor serie* a **115200** baudios.
+
+Los cambios se hacen siempre en los archivos de este repositorio, no en `arduino-ide\`: el
+script borra y regenera esa carpeta cada vez. Si la carga se queda en `Connecting....`,
+mantén pulsado el botón **BOOT** del ESP32 hasta que empiece a escribir.
+
 ## Calibrar el umbral de puerta
 
 La puerta se detecta cuando el nivel de luz supera un umbral. Cada sensor de luz responde
