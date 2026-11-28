@@ -1,144 +1,171 @@
-#ifndef APP_CONFIG_H
-#define APP_CONFIG_H
+#ifndef ICETRACK_APP_CONFIG_H
+#define ICETRACK_APP_CONFIG_H
 
 /**
  * @file AppConfig.h
- * @brief Compile-time provisioning and tuning for the IceTrack ESP32 node.
+ * @brief Wiring, timing and plausibility constants of the IceTrack ESP32 monitoring device.
  *
- * Everything that changes between installations (Wi-Fi credentials, gateway
- * address, device identifier, GPIO wiring and timing) is centralized here.
- * The values below are safe defaults for the ESP32 DevKit V1 and the Wokwi
- * simulation. For a real site, replace WIFI_SSID, WIFI_PASSWORD and
- * GATEWAY_BASE_URL, and give every physical node a unique DEVICE_ID.
+ * Per-installation values (target, Wi-Fi, edge URL, identity) live in Provisioning.h.
  */
 
 #include <Arduino.h>
+#include <DhtSensor.h>
+#include "Provisioning.h"
 
+/**
+ * @namespace AppConfig
+ * @brief Firmware-wide constants of the IceTrack device.
+ */
 namespace AppConfig {
 
-// ---------------------------------------------------------------------------
-// Provisioning
-// ---------------------------------------------------------------------------
+/** @name Identity */
+//@{
 
-/** @brief Local site Wi-Fi network (never a public hotspot). */
-constexpr char WIFI_SSID[] = "Wokwi-GUEST";
+/** @brief Firmware version reported in every reading. */
+constexpr const char* FIRMWARE_VERSION = "2.0.0";
 
-/** @brief Local site Wi-Fi password (empty for open networks). */
-constexpr char WIFI_PASSWORD[] = "";
+/** @brief True for the Wokwi simulation build, false for the physical device. */
+constexpr bool SIMULATION = Provisioning::SIMULATION;
+
+//@} // Identity
+
+/** @name GPIO Wiring (LAFVIN ESP32 expansion board ports, must match diagram.json) */
+//@{
+
+constexpr int PIN_DHT = 15;          ///< Port IO15: DHT11/DHT22 data line.
+constexpr int PIN_LIGHT = 34;        ///< Port IO34: light sensor analog output (ADC1, input only).
+constexpr int PIN_PIR = 33;          ///< Port IO33: PIR motion sensor digital output.
+constexpr int PIN_BUTTON = 32;       ///< Port IO32: maintenance push button.
+constexpr int PIN_STATUS_STRIP = 26; ///< Port IO26: WS2812 RGB strip data input.
+constexpr int PIN_BUZZER = 25;       ///< Port IO25: buzzer signal input.
+
+/** @brief I2C address of the 16x2 LCD backpack (either I2C port: SDA GPIO 21, SCL GPIO 22). */
+constexpr uint8_t LCD_I2C_ADDRESS = 0x27;
+
+/** @brief DHT model: Wokwi only provides the DHT22 part; the product uses a DHT11. */
+constexpr uint8_t DHT_MODEL = SIMULATION ? DhtSensor::SENSOR_MODEL_DHT22
+                                         : DhtSensor::SENSOR_MODEL_DHT11;
+
+//@} // GPIO Wiring
+
+/** @name Module Behaviour */
+//@{
+
+/** @brief False when no LCD is fitted; skips every I2C write. */
+constexpr bool LCD_ENABLED = true;
+
+/** @brief LCD characters per line. */
+constexpr uint8_t LCD_COLUMNS = 16;
+
+/** @brief LCD lines. */
+constexpr uint8_t LCD_ROWS = 2;
+
+/** @brief Pixels on the WS2812 status strip. */
+constexpr uint16_t STATUS_STRIP_PIXELS = 8;
+
+/** @brief Strip brightness 0-255; keeps the 5 V draw low (about 8 mA per lit pixel). */
+constexpr uint8_t STATUS_STRIP_BRIGHTNESS = 40;
 
 /**
- * @brief Base URL of the on-site IceTrack Edge gateway.
+ * @brief True for an active buzzer (sounds with a steady high level), false for a passive one.
  *
- * The ESP32 only talks to this LAN address; it never reaches the public
- * internet. Use the gateway's static LAN IP, for example:
- *   http://192.168.1.50:8080
+ * The LAFVIN buzzer module is active; the Wokwi buzzer needs a tone.
  */
-constexpr char GATEWAY_BASE_URL[] = "http://192.168.1.50:8080";
+constexpr bool BUZZER_IS_ACTIVE = !SIMULATION;
 
-/** @brief Unique identifier provisioned for this physical device. */
-constexpr char DEVICE_ID[] = "ice-esp32-001";
-
-/** @brief Optional device key sent as X-Device-Key (empty = disabled). */
-constexpr char DEVICE_API_KEY[] = "";
-
-/** @brief Firmware version reported in telemetry (useful for support). */
-constexpr char FIRMWARE_VERSION[] = "1.0.0";
-
-// ---------------------------------------------------------------------------
-// GPIO wiring (ESP32 DevKit V1)
-// ---------------------------------------------------------------------------
-
-constexpr uint8_t PIN_DHT = 15;      ///< DHT11 data line.
-constexpr uint8_t PIN_LIGHT = 34;    ///< LDR module analog output (input only).
-constexpr uint8_t PIN_PIR = 33;      ///< PIR motion sensor digital output.
-constexpr uint8_t PIN_BUTTON = 32;   ///< Maintenance push button (active low).
-constexpr uint8_t PIN_LED_R = 25;    ///< RGB LED red channel.
-constexpr uint8_t PIN_LED_G = 26;    ///< RGB LED green channel.
-constexpr uint8_t PIN_LED_B = 27;    ///< RGB LED blue channel.
-constexpr uint8_t PIN_BUZZER = 14;   ///< Active/piezo buzzer.
-
-/** @brief Set true for a common-anode RGB LED (channels are active low). */
-constexpr bool RGB_COMMON_ANODE = true;
-
-// ---------------------------------------------------------------------------
-// Timing and behaviour
-// ---------------------------------------------------------------------------
-
-/** @brief Telemetry period required by (one reading every 10 s). */
-constexpr uint32_t READING_INTERVAL_MS = 10000UL;
-
-/** @brief Long press required to toggle maintenance mode. */
-constexpr uint32_t BUTTON_LONG_PRESS_MS = 3000UL;
-
-/** @brief Contact debounce for the maintenance button. */
-constexpr uint32_t BUTTON_DEBOUNCE_MS = 50UL;
-
-/** @brief PIR hold time so short detections are not missed. */
-constexpr uint32_t PIR_HOLD_MS = 2000UL;
-
-/** @brief HTTP timeout for a gateway request. */
-constexpr uint32_t HTTP_TIMEOUT_MS = 4000UL;
-
-/** @brief How often a disconnected Wi-Fi station is retried. */
-constexpr uint32_t WIFI_RETRY_INTERVAL_MS = 15000UL;
-
-/** @brief Consecutive failed transmissions before the amber LED. */
-constexpr uint8_t OFFLINE_FAILURE_THRESHOLD = 3;
-
-/** @brief Maximum retry backoff with jitter. */
-constexpr uint32_t MAX_BACKOFF_MS = 60000UL;
-
-/** @brief Small gap while draining a backlog so the gateway is not flooded. */
-constexpr uint32_t BACKLOG_DRAIN_GAP_MS = 300UL;
-
-/** @brief In-memory buffer capacity (360 readings = 1 hour at 10 s). */
-constexpr uint16_t TELEMETRY_BUFFER_CAPACITY = 360;
-
-/** @brief Tone frequency for the passive piezo buzzer. */
+/** @brief Tone frequency used for a passive buzzer. */
 constexpr uint16_t BUZZER_TONE_HZ = 2000;
 
-/** @brief Use the built-in mock gateway. Also auto-enabled on Wokwi-GUEST. */
-constexpr bool USE_MOCK_GATEWAY = false;
-
-/** @brief Enable verbose serial traces (115200 baud). */
-constexpr bool ENABLE_SERIAL_LOGS = true;
+/**
+ * @brief True when the button reads LOW while pressed.
+ *
+ * The Wokwi button is wired to GND; the LAFVIN button module outputs HIGH while pressed.
+ * Check it with the "[Button]" log: a long press must report a single event.
+ */
+constexpr bool BUTTON_ACTIVE_LOW = SIMULATION;
 
 /**
- * @brief Best-effort SNTP clock used only for the optional capture timestamp.
+ * @brief True when the light sensor voltage falls as light increases.
  *
- * Disabled by default because NFR-04 keeps the ESP32 link inside the on-site
- * LAN. The gateway stamps every reading with its own receipt time, so leaving
- * this off only makes TelemetryReading::capturedEpoch zero. If enabled, point
- * NTP_SERVER_* at a LAN time server or at the edge host; never at a public
- * server on an air-gapped site.
+ * The Wokwi light sensor part falls with light; the LAFVIN light sensor module rises.
+ * Check it with the "[Reading]" log: covering the sensor must give a low light level.
  */
-constexpr bool ENABLE_NTP = false;
-constexpr char NTP_SERVER_1[] = "192.168.1.50";
-constexpr char NTP_SERVER_2[] = "192.168.1.51";
+constexpr bool LIGHT_FALLS_WITH_LIGHT = SIMULATION;
 
-/** @brief Unix time below this value means SNTP has not synchronized yet. */
-constexpr uint32_t MIN_VALID_EPOCH = 1700000000UL;
+//@} // Module Behaviour
 
-// ---------------------------------------------------------------------------
-// Sensor plausibility limits (DHT11 datasheet, product backlog scope)
-// ---------------------------------------------------------------------------
+/** @name Timing */
+//@{
 
-constexpr float MIN_VALID_TEMPERATURE_C = 0.0f;
-constexpr float MAX_VALID_TEMPERATURE_C = 50.0f;
-constexpr float MIN_VALID_HUMIDITY_PCT = 20.0f;
-constexpr float MAX_VALID_HUMIDITY_PCT = 90.0f;
+/** @brief Framework base tick; drives the button, LED blinking and buzzer patterns. */
+constexpr uint32_t BASE_TICK_MS = 50;
 
-/** @brief Fallback values used only while a faulty DHT has no last good read. */
-constexpr float DHT_FALLBACK_TEMPERATURE_C = 25.0f;
-constexpr float DHT_FALLBACK_HUMIDITY_PCT = 50.0f;
+/** @brief Period between two readings sent to the edge gateway. */
+constexpr uint32_t READING_INTERVAL_MS = 10000;
 
-// ---------------------------------------------------------------------------
-// Wokwi / mock gateway
-// ---------------------------------------------------------------------------
+/** @brief Long press that toggles the maintenance window. */
+constexpr uint32_t BUTTON_LONG_PRESS_MS = 3000;
 
-/** @brief Mock alarm threshold used only by the simulator gateway. */
-constexpr float MOCK_ALARM_TEMPERATURE_C = 30.0f;
+/** @brief Contact debounce for the maintenance button. */
+constexpr uint32_t BUTTON_DEBOUNCE_MS = 50;
+
+/**
+ * @brief Light sensor calibration mode.
+ *
+ * When true the light sensor is read every second and every change is printed as
+ * "[Light] raw=<ADC 0-4095> level=<0-100> %", to measure the door closed and open before
+ * choosing the door threshold. Leave it false in normal operation.
+ */
+constexpr bool LIGHT_CALIBRATION_MODE = false;
+
+/** @brief Light sensor period in calibration mode. */
+constexpr uint32_t LIGHT_CALIBRATION_INTERVAL_MS = 1000;
+
+/** @brief PIR resynchronization poll (the PIR is also interrupt driven). */
+constexpr uint32_t PIR_POLL_MS = 1000;
+
+/** @brief Consecutive failed transmissions that switch the LED to amber. */
+constexpr uint8_t OFFLINE_FAILURE_THRESHOLD = 3;
+
+/** @brief First retry delay; it doubles on every consecutive failure. */
+constexpr uint32_t INITIAL_BACKOFF_MS = 1000;
+
+/** @brief Retry delay ceiling. */
+constexpr uint32_t MAX_BACKOFF_MS = 60000;
+
+/** @brief Upper bound of the random jitter added to every retry delay. */
+constexpr uint32_t BACKOFF_JITTER_MS = 250;
+
+/** @brief Gap between buffered readings while draining a backlog. */
+constexpr uint32_t BACKLOG_DRAIN_GAP_MS = 300;
+
+/** @brief HTTP connection and response timeout. */
+constexpr uint32_t HTTP_TIMEOUT_MS = 5000;
+
+/** @brief RAM buffer for link outages: 360 readings is one hour at 10 s. */
+constexpr uint16_t READING_BUFFER_CAPACITY = 360;
+
+/** @brief Network task stack; TLS handshakes through the tunnel need the extra room. */
+constexpr uint32_t NETWORK_STACK_BYTES = 16384;
+
+/** @brief Sampler task stack. */
+constexpr uint32_t SAMPLER_STACK_BYTES = 6144;
+
+/** @brief Depth of the framework telemetry queue between the two tasks. */
+constexpr uint8_t TELEMETRY_QUEUE_LENGTH = 8;
+
+//@} // Timing
+
+/** @name Sensor Plausibility (DHT11 Physical Range) */
+//@{
+
+constexpr float MIN_VALID_TEMPERATURE_C = 0.0f;   ///< Lowest valid temperature.
+constexpr float MAX_VALID_TEMPERATURE_C = 50.0f;  ///< Highest valid temperature.
+constexpr float MIN_VALID_HUMIDITY_PCT = 20.0f;   ///< Lowest valid relative humidity.
+constexpr float MAX_VALID_HUMIDITY_PCT = 90.0f;   ///< Highest valid relative humidity.
+
+//@} // Sensor Plausibility
 
 } // namespace AppConfig
 
-#endif // APP_CONFIG_H
+#endif // ICETRACK_APP_CONFIG_H

@@ -1,0 +1,4 @@
+[wokwi]
+version = 1
+firmware = 'build/IceTrack.ino.merged.bin'
+elf = 'build/IceTrack.ino.elf'

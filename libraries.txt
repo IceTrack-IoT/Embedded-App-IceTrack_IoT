@@ -1,2 +1,7 @@
-DHT sensor library for ESPx
-ArduinoJson
+# Wokwi web (wokwi.com) library list when the published framework is used.
+# The published Modest-IoT-Nano-Framework 1.3.0 cannot read the Wokwi DHT22: until a newer
+# release exists, run tools/wokwi-web.ps1, which bundles the framework sources the firmware
+# needs and writes its own libraries.txt with Adafruit NeoPixel only.
+Modest-IoT-Nano-Framework
+MQTT
+Adafruit NeoPixel

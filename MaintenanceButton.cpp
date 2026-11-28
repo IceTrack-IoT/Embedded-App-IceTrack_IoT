@@ -4,56 +4,51 @@
  */
 
 #include "MaintenanceButton.h"
-#include "AppConfig.h"
-#include <Arduino.h>
 
-const Event MaintenanceButton::LONG_PRESS_EVENT = Event(LONG_PRESS_EVENT_ID);
-
-MaintenanceButton::MaintenanceButton(int pin, EventHandler* handler)
-    : Button(pin, handler),
+MaintenanceButton::MaintenanceButton(const int signalGpioPin, const uint32_t longPressMs,
+                                     const uint32_t debounceMs, const bool activeLow,
+                                     EventHandler* parentHandler)
+    : Sensor(signalGpioPin, parentHandler),
+      longPressDurationInMilliseconds(longPressMs),
+      debounceDelayInMilliseconds(debounceMs),
+      pressedLevelIsLow(activeLow),
       rawPressed(false),
+      rawChangedAtMs(0),
       stablePressed(false),
-      longPressFired(false),
-      lastRawChangeMs(0),
-      pressStartedMs(0) {}
-
-void MaintenanceButton::begin() {
-    const bool pressed = digitalRead(static_cast<uint8_t>(pin)) == LOW;
-    rawPressed = pressed;
-    stablePressed = pressed;
-    longPressFired = false;
-    lastRawChangeMs = millis();
-    pressStartedMs = millis();
+      pressStartedAtMs(0),
+      longPressReported(false) {
+    pinMode(pin, activeLow ? INPUT_PULLUP : INPUT_PULLDOWN);
 }
 
-void MaintenanceButton::update() {
+void MaintenanceButton::processEvent(Event& event) {
+    if (event.identifier != MEASURE_DATA_REQUESTED_EVENT_IDENTIFIER) {
+        return;
+    }
     const uint32_t now = millis();
-    const bool pressed = digitalRead(static_cast<uint8_t>(pin)) == LOW;
+    const bool pressed = (digitalRead(pin) == LOW) == pressedLevelIsLow;
 
     if (pressed != rawPressed) {
         rawPressed = pressed;
-        lastRawChangeMs = now;
+        rawChangedAtMs = now;
+    }
+    if (rawPressed != stablePressed && now - rawChangedAtMs >= debounceDelayInMilliseconds) {
+        stablePressed = rawPressed;
+        pressStartedAtMs = now;
+        longPressReported = false;
     }
 
-    // Wait for the contact to be stable before accepting a new level.
-    if ((now - lastRawChangeMs) < AppConfig::BUTTON_DEBOUNCE_MS) {
+    if (stablePressed && !longPressReported && now - pressStartedAtMs >= longPressDurationInMilliseconds) {
+        longPressReported = true;
+        event = Event(LONG_PRESS_EVENT_IDENTIFIER, pin);
         return;
     }
+    event.identifier = -1; // Suppress propagation
+}
 
-    if (rawPressed != stablePressed) {
-        stablePressed = rawPressed;
+uint32_t MaintenanceButton::getDefaultSamplingIntervalInMilliseconds() const {
+    return DEFAULT_SAMPLING_INTERVAL_IN_MILLISECONDS;
+}
 
-        if (stablePressed) {
-            pressStartedMs = now;
-            longPressFired = false;
-        } else {
-            longPressFired = false;
-        }
-    }
-
-    if (stablePressed && !longPressFired &&
-        (now - pressStartedMs) >= AppConfig::BUTTON_LONG_PRESS_MS) {
-        longPressFired = true;
-        Sensor::on(LONG_PRESS_EVENT);
-    }
+uint32_t MaintenanceButton::getMinimalSamplingIntervalInMilliseconds() const {
+    return MINIMUM_SAMPLING_INTERVAL_IN_MILLISECONDS;
 }

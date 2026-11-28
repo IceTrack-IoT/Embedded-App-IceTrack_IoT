@@ -1,0 +1,13 @@
+# Local provisioning (Wi-Fi password and device credential)
+Provisioning.h
+
+# Firmware build output (tools/build.ps1)
+build/
+
+# Generated wokwi.com upload folder (tools/wokwi-web.ps1)
+wokwi-web/
+
+# Editors
+.vscode/*
+!.vscode/extensions.json
+.idea/

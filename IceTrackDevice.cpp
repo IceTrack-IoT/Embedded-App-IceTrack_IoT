@@ -1,484 +1,234 @@
 /**
  * @file IceTrackDevice.cpp
- * @brief Implements the IceTrack refrigeration-monitoring node.
+ * @brief Implements the IceTrack device mediator.
  */
 
 #include "IceTrackDevice.h"
-#include "AppConfig.h"
-
-#include <Arduino.h>
-#include <esp_system.h>
-#include <time.h>
+#include <esp_random.h>
+#include <memory>
+#include "DeviceCommands.h"
 
 IceTrackDevice::IceTrackDevice()
-    : dht(AppConfig::PIN_DHT, this),
-      light(AppConfig::PIN_LIGHT, this),
-      pir(AppConfig::PIN_PIR, this),
-      button(AppConfig::PIN_BUTTON, this),
-      led(AppConfig::PIN_LED_R, AppConfig::PIN_LED_G, AppConfig::PIN_LED_B, this),
-      buzzer(AppConfig::PIN_BUZZER, this),
-      buffer(AppConfig::TELEMETRY_BUFFER_CAPACITY),
-      bootId(0),
-      sequence(0),
+    : Device(AppConfig::BASE_TICK_MS),
+      temperatureProbe(AppConfig::PIN_DHT, AppConfig::DHT_MODEL, this),
+      lightSensor(AppConfig::PIN_LIGHT, AppConfig::LIGHT_FALLS_WITH_LIGHT, this),
+      motionSensor(AppConfig::PIN_PIR, this),
+      maintenanceButton(AppConfig::PIN_BUTTON, AppConfig::BUTTON_LONG_PRESS_MS,
+                        AppConfig::BUTTON_DEBOUNCE_MS, AppConfig::BUTTON_ACTIVE_LOW, this),
+      statusStrip(AppConfig::PIN_STATUS_STRIP, AppConfig::STATUS_STRIP_PIXELS,
+                  AppConfig::STATUS_STRIP_BRIGHTNESS),
+      statusBuzzer(AppConfig::PIN_BUZZER, AppConfig::BUZZER_IS_ACTIVE, AppConfig::BUZZER_TONE_HZ),
+      signaler(statusStrip, statusBuzzer),
+      characterLcd(AppConfig::LCD_I2C_ADDRESS, AppConfig::LCD_COLUMNS, AppConfig::LCD_ROWS),
+      display(characterLcd, AppConfig::LCD_ENABLED),
+      wirelessDriver(nullptr),
+      gatewayClient(nullptr),
+      uplink(nullptr),
+      bootId(esp_random()),
+      readingSequence(0),
       buttonSequence(0),
-      lastSampleMs(0),
-      nextSendMs(0),
-      backoffMs(0),
-      consecutiveFailures(0),
-      timeSynced(false),
-      ntpStarted(false),
-      lastDhtValid(true),
-      lastPresence(false),
-      signalTestActive(false),
-      lastIndicator(0xFF),
-      lastBuzzerAlarm(false) {}
+      probeFaulted(false),
+      hasPlausibleValue(false),
+      lastTemperature(0.0f),
+      lastHumidity(0.0f),
+      invalidSamples(0),
+      presenceNow(false),
+      presenceInInterval(false),
+      waitingLogged(false) {
+    // One failed read marks the probe as faulted; the next good read recovers it
+    temperatureProbe.setFaultThreshold(1);
+
+    // Registration must precede initializeAsynchronousEngine(). Slots that share the
+    // reading period are staggered in registration order, so the probe and the light
+    // level are always read one and two ticks before the reading is assembled.
+    appendSensorToScheduler(&temperatureProbe, Sensor::MEASURE_DATA_REQUESTED_EVENT_IDENTIFIER,
+                            AppConfig::READING_INTERVAL_MS,
+                            DhtSensor::minimumSamplingIntervalFor(AppConfig::DHT_MODEL));
+    // The minimum period is always explicit: a three-argument call with a Sensor pointer
+    // is ambiguous with the deadband overload appendSensorToScheduler(Sensor*, int, float)
+    appendSensorToScheduler(&lightSensor, Sensor::MEASURE_DATA_REQUESTED_EVENT_IDENTIFIER,
+                            AppConfig::LIGHT_CALIBRATION_MODE ? AppConfig::LIGHT_CALIBRATION_INTERVAL_MS
+                                                              : AppConfig::READING_INTERVAL_MS,
+                            NO_MINIMUM_PERIOD_MS);
+    appendSensorToScheduler(this, SAMPLE_TICK_EVENT_IDENTIFIER, AppConfig::READING_INTERVAL_MS,
+                            NO_MINIMUM_PERIOD_MS);
+
+    appendSensorToScheduler(&maintenanceButton, Sensor::MEASURE_DATA_REQUESTED_EVENT_IDENTIFIER,
+                            AppConfig::BASE_TICK_MS, NO_MINIMUM_PERIOD_MS);
+    appendSensorToScheduler(this, SIGNAL_TICK_EVENT_IDENTIFIER, AppConfig::BASE_TICK_MS,
+                            NO_MINIMUM_PERIOD_MS);
+
+    // The PIR is the only interrupt-driven sensor; the poll resynchronizes missed edges
+    appendSensorToTriggeringScheduler(&motionSensor, Sensor::MEASURE_DATA_REQUESTED_EVENT_IDENTIFIER, CHANGE);
+    appendSensorToScheduler(&motionSensor, Sensor::MEASURE_DATA_REQUESTED_EVENT_IDENTIFIER,
+                            AppConfig::PIR_POLL_MS, NO_MINIMUM_PERIOD_MS);
+}
+
+IceTrackDevice::~IceTrackDevice() {
+    stopAsynchronousEngine();
+    delete uplink;
+    delete gatewayClient;
+    delete wirelessDriver;
+}
 
 void IceTrackDevice::begin() {
-    if (AppConfig::ENABLE_SERIAL_LOGS) {
-        Serial.begin(115200);
-        delay(100);
-        Serial.println();
-        Serial.println("==============================================");
-        Serial.println(" IceTrack ESP32 refrigeration monitoring node");
-        Serial.println(" Modest IoT Nano-framework (C++ Edition)");
-        Serial.println("==============================================");
-        Serial.printf("Device ID      : %s\n", AppConfig::DEVICE_ID);
-        Serial.printf("Firmware       : %s\n", AppConfig::FIRMWARE_VERSION);
-        Serial.printf("Gateway        : %s\n", AppConfig::GATEWAY_BASE_URL);
-        Serial.printf("Sample period  : %lu ms\n",
-                      static_cast<unsigned long>(AppConfig::READING_INTERVAL_MS));
-        Serial.printf("Buffer capacity: %u readings\n",
-                      static_cast<unsigned int>(buffer.capacity()));
-    }
+    wirelessDriver = new WiFiConnectivityDriver(Provisioning::WIFI_SSID, Provisioning::WIFI_PASSWORD);
+    gatewayClient = new EdgeGatewayClient(*wirelessDriver, Provisioning::EDGE_BASE_URL);
+    uplink = new EdgeUplink(*this, *gatewayClient);
+    statusStrip.begin();
+    display.begin(AppConfig::FIRMWARE_VERSION);
+    signaler.begin();
+    wirelessDriver->connect();
 
-    bootId = esp_random();
-
-    dht.begin();
-    light.begin();
-    pir.begin();
-    button.begin();
-    led.begin();
-    buzzer.begin();
-    gateway.begin();
-
-    lastSampleMs = millis();
-    nextSendMs = 0;
-    sequence = 0;
-    buttonSequence = 0;
-    consecutiveFailures = 0;
-    backoffMs = 0;
-
-    applyIndicators();
-
-    if (AppConfig::ENABLE_SERIAL_LOGS) {
-        Serial.printf("[Node] Boot session 0x%08lx, initial state green\n",
-                      static_cast<unsigned long>(bootId));
-    }
+    // The network objects exist before the tasks start, so no task sees them half built
+    EngineConfiguration configuration;
+    configuration.queueLength = AppConfig::TELEMETRY_QUEUE_LENGTH;
+    configuration.networkStackBytes = AppConfig::NETWORK_STACK_BYTES;
+    configuration.samplerStackBytes = AppConfig::SAMPLER_STACK_BYTES;
+    initializeAsynchronousEngine(configuration);
 }
 
-void IceTrackDevice::loop() {
-    gateway.update();
-    updateClock();
-
-    button.update();
-    led.update();
-    buzzer.update();
-
-    const uint32_t now = millis();
-
-    if ((now - lastSampleMs) >= AppConfig::READING_INTERVAL_MS) {
-        lastSampleMs = now;
-        sampleSensors();
-    }
-
-    if (!buffer.isEmpty() &&
-        static_cast<int32_t>(now - nextSendMs) >= 0) {
-        attemptSend();
-    }
-
-    applyIndicators();
-}
-
-void IceTrackDevice::on(Event event) {
-    if (event == MaintenanceButton::LONG_PRESS_EVENT) {
-        handleButtonLongPress();
-        return;
-    }
-
-    if (event == Dht11Sensor::READING_EVENT) {
-        if (!lastDhtValid && AppConfig::ENABLE_SERIAL_LOGS) {
-            Serial.println("[DHT11] Reading valid again");
-        }
-        lastDhtValid = true;
-        return;
-    }
-
-    if (event == Dht11Sensor::READ_FAILED_EVENT) {
-        if (lastDhtValid && AppConfig::ENABLE_SERIAL_LOGS) {
-            Serial.println("[DHT11] Invalid reading discarded; heartbeat flagged");
-        }
-        lastDhtValid = false;
-        return;
-    }
-
-    if (event == PirSensor::PRESENCE_CHANGED_EVENT) {
-        const bool present = pir.isPresent();
-        if (present != lastPresence) {
-            lastPresence = present;
-            if (AppConfig::ENABLE_SERIAL_LOGS) {
-                Serial.printf("[PIR] Presence %s\n", present ? "detected" : "cleared");
-            }
-        }
-        return;
-    }
-
-    // LightSensor and generic sensor events need no local action: the value is
-    // read through the sensor getter when the telemetry frame is assembled.
-}
-
-void IceTrackDevice::handle(Command command) {
-    // Actuators propagate the command they just applied. This hook is reserved
-    // for observability or future edge acknowledgements; no action is needed.
-    (void)command;
-}
-
-void IceTrackDevice::updateClock() {
-    if (timeSynced || !AppConfig::ENABLE_NTP) {
-        return;
-    }
-
-    if (!gateway.isMockMode() && !ntpStarted && gateway.isWifiConnected()) {
-        configTime(0, 0, AppConfig::NTP_SERVER_1, AppConfig::NTP_SERVER_2);
-        ntpStarted = true;
-    }
-
-    if (!ntpStarted) {
-        return;
-    }
-
-    const time_t now = time(nullptr);
-    if (now >= static_cast<time_t>(AppConfig::MIN_VALID_EPOCH)) {
-        timeSynced = true;
-        if (AppConfig::ENABLE_SERIAL_LOGS) {
-            Serial.printf("[NTP] Clock synchronized: %lu\n",
-                          static_cast<unsigned long>(now));
-        }
-    }
-}
-
-void IceTrackDevice::sampleSensors() {
-    const bool dhtValid = dht.update();
-    light.update();
-    pir.update();
-
-    TelemetryReading reading;
-    reading.temperatureC = dht.getTemperatureC();
-    reading.humidityPct = dht.getHumidityPct();
-    reading.sensorValid = dhtValid;
-    reading.sensorFailures = dht.getConsecutiveFailures();
-    reading.lightPercent = light.getPercent();
-    reading.presence = pir.isPresent();
-    reading.presenceAvailable = pir.isAvailable();
-    reading.sequence = ++sequence;
-    reading.uptimeMs = millis();
-    reading.capturedEpoch = timeSynced
-                                ? static_cast<uint32_t>(time(nullptr))
-                                : 0;
-
-    snprintf(reading.readingUid, sizeof(reading.readingUid),
-             "%s-%08lx-%lu",
-             AppConfig::DEVICE_ID,
-             static_cast<unsigned long>(bootId),
-             static_cast<unsigned long>(reading.sequence));
-
-    const uint32_t droppedBefore = buffer.droppedCount();
-    buffer.push(reading);
-
-    if (buffer.droppedCount() != droppedBefore &&
-        AppConfig::ENABLE_SERIAL_LOGS) {
-        Serial.println("[Buffer] Full: oldest reading discarded");
-    }
-
-    if (AppConfig::ENABLE_SERIAL_LOGS) {
-        Serial.printf(
-            "[Sample] seq=%lu T=%.1fC H=%.0f%% light=%d%% presence=%d valid=%d buffered=%u\n",
-            static_cast<unsigned long>(reading.sequence),
-            reading.temperatureC,
-            reading.humidityPct,
-            reading.lightPercent,
-            reading.presence ? 1 : 0,
-            reading.sensorValid ? 1 : 0,
-            static_cast<unsigned int>(buffer.size()));
-    }
-}
-
-void IceTrackDevice::attemptSend() {
-    const TelemetryReading* next = buffer.peek();
-    if (next == nullptr) {
-        return;
-    }
-
-    if (!gateway.isWifiConnected()) {
-        registerFailure("wifi-offline");
-        return;
-    }
-
-    GatewayDirectives incoming;
-    if (gateway.postReading(*next, incoming)) {
-        buffer.pop();
-        consecutiveFailures = 0;
-        backoffMs = 0;
-
-        handleDirectives(incoming);
-
-        nextSendMs = millis() +
-                     (buffer.isEmpty() ? 0 : AppConfig::BACKLOG_DRAIN_GAP_MS);
-
-        if (AppConfig::ENABLE_SERIAL_LOGS) {
-            Serial.printf("[HTTP] 2xx reading %s sent (pending=%u)\n",
-                          next->readingUid,
-                          static_cast<unsigned int>(buffer.size()));
-        }
-        return;
-    }
-
-    const int status = gateway.lastHttpStatus();
-
-    // A permanently invalid payload must not block the FIFO forever. 401/403
-    // and 404 are configuration problems that the operator can fix, so those
-    // are retried with backoff instead of silently dropping telemetry.
-    const bool poisonPayload =
-        (status == 400 || status == 413 || status == 422);
-
-    if (poisonPayload) {
-        if (AppConfig::ENABLE_SERIAL_LOGS) {
-            Serial.printf("[HTTP] %d rejected reading %s; dropping payload\n",
-                          status, next->readingUid);
-        }
-        buffer.pop();
-        consecutiveFailures = 0;
-        backoffMs = 0;
-        nextSendMs = millis() + AppConfig::BACKLOG_DRAIN_GAP_MS;
-        return;
-    }
-
-    registerFailure(gateway.lastError());
-}
-
-void IceTrackDevice::registerFailure(const char* reason) {
-    if (consecutiveFailures < 255) {
-        ++consecutiveFailures;
-    }
-
-    const uint8_t exponent =
-        (consecutiveFailures == 0)
-            ? 0
-            : static_cast<uint8_t>(consecutiveFailures > 6 ? 6
-                                                           : consecutiveFailures - 1);
-    uint32_t delayMs = 1000UL << exponent;
-    delayMs += static_cast<uint32_t>(random(0, 251));
-
-    if (delayMs > AppConfig::MAX_BACKOFF_MS) {
-        delayMs = AppConfig::MAX_BACKOFF_MS;
-    }
-
-    backoffMs = delayMs;
-    nextSendMs = millis() + backoffMs;
-
-    if (AppConfig::ENABLE_SERIAL_LOGS) {
-        Serial.printf("[HTTP] Failure %u (%s), retry in %lu ms, pending=%u\n",
-                      static_cast<unsigned int>(consecutiveFailures),
-                      reason,
-                      static_cast<unsigned long>(backoffMs),
-                      static_cast<unsigned int>(buffer.size()));
-    }
-
-    applyIndicators();
-}
-
-void IceTrackDevice::handleButtonLongPress() {
-    char eventUid[64];
-    ++buttonSequence;
-    snprintf(eventUid, sizeof(eventUid),
-             "%s-%08lx-btn-%lu",
-             AppConfig::DEVICE_ID,
-             static_cast<unsigned long>(bootId),
-             static_cast<unsigned long>(buttonSequence));
-
-    const uint32_t uptimeMs = millis();
-    const uint32_t epoch = timeSynced
-                               ? static_cast<uint32_t>(time(nullptr))
-                               : 0;
-
-    if (!gateway.isWifiConnected()) {
-        buzzer.handle(Buzzer::BEEP_WARNING_COMMAND);
-        if (AppConfig::ENABLE_SERIAL_LOGS) {
-            Serial.println("[Button] LONG press ignored: gateway unreachable (3 beeps)");
-        }
-        return;
-    }
-
-    ButtonEventResult result;
-    if (!gateway.postButtonEvent(eventUid, uptimeMs, epoch, result)) {
-        buzzer.handle(Buzzer::BEEP_WARNING_COMMAND);
-        if (AppConfig::ENABLE_SERIAL_LOGS) {
-            Serial.printf("[Button] LONG press not delivered (%s); 3 beeps\n",
-                          gateway.lastError());
-        }
-        return;
-    }
-
-    if (result.hasMaintenance) {
-        directives.hasMaintenance = true;
-        directives.maintenanceActive = result.maintenanceActive;
-        snprintf(directives.maintenanceOrigin,
-                 sizeof(directives.maintenanceOrigin), "%s",
-                 result.origin[0] != '\0' ? result.origin : "BUTTON");
-        snprintf(directives.maintenanceExpiresAt,
-                 sizeof(directives.maintenanceExpiresAt), "%s",
-                 result.expiresAt);
-    }
-
-    switch (result.feedback) {
-        case ButtonFeedback::ACTIVATED:
-            buzzer.handle(Buzzer::BEEP_ACTIVATED_COMMAND);
-            if (AppConfig::ENABLE_SERIAL_LOGS) {
-                Serial.println("[Button] Maintenance window ACTIVATED (blue LED, 2 beeps)");
-            }
-            break;
-
-        case ButtonFeedback::DEACTIVATED:
-            buzzer.handle(Buzzer::BEEP_DEACTIVATED_COMMAND);
-            if (AppConfig::ENABLE_SERIAL_LOGS) {
-                Serial.println("[Button] Maintenance window DEACTIVATED (1 beep)");
-            }
-            break;
-
-        case ButtonFeedback::REJECTED_DAILY_LIMIT:
-            buzzer.handle(Buzzer::BEEP_WARNING_COMMAND);
-            if (AppConfig::ENABLE_SERIAL_LOGS) {
-                Serial.println("[Button] Rejected: daily activation limit (3 beeps)");
-            }
-            break;
-
-        case ButtonFeedback::UNKNOWN:
+void IceTrackDevice::on(const Event event) {
+    switch (event.identifier) {
+        case SIGNAL_TICK_EVENT_IDENTIFIER:
+            signaler.tick(millis());
+            display.showIndication(signaler.getIndication(), signaler.isBuzzerMuted());
+            display.refresh();
+            return;
+        case SAMPLE_TICK_EVENT_IDENTIFIER:
+            assembleReading();
+            return;
+        case MaintenanceButton::LONG_PRESS_EVENT_IDENTIFIER:
+            reportLongPress();
+            return;
+        case PassiveInfraredSensor::MOTION_DETECTED_EVENT_IDENTIFIER:
+            presenceNow = true;
+            presenceInInterval = true;
+            Serial.println("[PIR] Presence detected");
+            return;
+        case PassiveInfraredSensor::MOTION_STOPPED_EVENT_IDENTIFIER:
+            presenceNow = false;
+            Serial.println("[PIR] Presence cleared");
+            return;
         default:
-            buzzer.handle(Buzzer::BEEP_WARNING_COMMAND);
-            if (AppConfig::ENABLE_SERIAL_LOGS) {
-                Serial.println("[Button] Gateway returned no usable feedback");
-            }
             break;
     }
 
-    applyIndicators();
-}
-
-void IceTrackDevice::handleDirectives(const GatewayDirectives& incoming) {
-    if (incoming.hasAlarm) {
-        directives.hasAlarm = true;
-        directives.alarmActive = incoming.alarmActive;
-
-        // Silence is latched until the excursion ends.
-        if (!incoming.alarmActive) {
-            directives.buzzerMuted = false;
+    if (event.sourceId == AppConfig::PIN_LIGHT) {
+        if (AppConfig::LIGHT_CALIBRATION_MODE && event.identifier == Sensor::DATA_READ_EVENT_IDENTIFIER) {
+            Serial.printf("[Light] raw=%d level=%ld %%\n", lightSensor.getLastRawReading(),
+                          static_cast<long>(lightSensor.getLightPercent()));
         }
+        return; // The light level is read again when the reading is assembled
     }
-
-    if (incoming.hasBuzzerMuted) {
-        directives.hasBuzzerMuted = true;
-        directives.buzzerMuted = incoming.buzzerMuted;
+    if (event.sourceId != AppConfig::PIN_DHT) {
+        return;
     }
-
-    if (incoming.hasSignalTest) {
-        directives.hasSignalTest = true;
-        directives.signalTest = incoming.signalTest;
-    }
-
-    if (incoming.hasMaintenance) {
-        directives.hasMaintenance = true;
-        directives.maintenanceActive = incoming.maintenanceActive;
-        snprintf(directives.maintenanceOrigin,
-                 sizeof(directives.maintenanceOrigin), "%s",
-                 incoming.maintenanceOrigin);
-        snprintf(directives.maintenanceExpiresAt,
-                 sizeof(directives.maintenanceExpiresAt), "%s",
-                 incoming.maintenanceExpiresAt);
-    }
-
-    const bool signalRequested =
-        directives.hasSignalTest && directives.signalTest;
-
-    if (signalRequested && !signalTestActive) {
-        led.handle(StatusLed::SIGNAL_TEST_COMMAND);
-        buzzer.handle(Buzzer::SIGNAL_TEST_COMMAND);
-        if (AppConfig::ENABLE_SERIAL_LOGS) {
-            Serial.println("[Signal] Diagnostic sequence requested by technician");
+    if (event.identifier == Sensor::SENSOR_FAULT_EVENT_IDENTIFIER) {
+        probeFaulted = true;
+        Serial.println("[DHT] Read failed; probe flagged as invalid");
+    } else if (event.identifier == Sensor::SENSOR_RECOVERED_EVENT_IDENTIFIER ||
+               event.identifier == Sensor::DATA_READ_EVENT_IDENTIFIER) {
+        if (probeFaulted) {
+            Serial.println("[DHT] Probe reads again");
         }
+        probeFaulted = false;
     }
-    signalTestActive = signalRequested;
-
-    applyIndicators();
 }
 
-void IceTrackDevice::applyIndicators(bool force) {
-    uint8_t desired = 0; // normal
+bool IceTrackDevice::probeValuesArePlausible() const {
+    const float temperature = temperatureProbe.getTemperatureInCelsius();
+    const float humidity = temperatureProbe.getRelativeHumidityInPercentage();
+    return temperature >= AppConfig::MIN_VALID_TEMPERATURE_C &&
+           temperature <= AppConfig::MAX_VALID_TEMPERATURE_C &&
+           humidity >= AppConfig::MIN_VALID_HUMIDITY_PCT &&
+           humidity <= AppConfig::MAX_VALID_HUMIDITY_PCT;
+}
 
-    if (connectionLost()) {
-        desired = 2;
-    } else if (maintenanceActive()) {
-        desired = 3;
-    } else if (directives.hasAlarm && directives.alarmActive) {
-        desired = 1;
+void IceTrackDevice::assembleReading() {
+    const bool valid = !probeFaulted && probeValuesArePlausible();
+    if (valid) {
+        lastTemperature = temperatureProbe.getTemperatureInCelsius();
+        lastHumidity = temperatureProbe.getRelativeHumidityInPercentage();
+        hasPlausibleValue = true;
+        invalidSamples = 0;
+    } else if (invalidSamples < UINT8_MAX) {
+        invalidSamples++;
     }
 
-    if (force || desired != lastIndicator) {
-        switch (desired) {
-            case 2:
-                led.handle(StatusLed::CONNECTION_LOST_COMMAND);
-                break;
-            case 3:
-                led.handle(StatusLed::MAINTENANCE_COMMAND);
-                break;
-            case 1:
-                led.handle(StatusLed::EXCURSION_COMMAND);
-                break;
-            case 0:
-            default:
-                led.handle(StatusLed::NORMAL_COMMAND);
-                break;
+    const bool presence = presenceInInterval || presenceNow;
+    presenceInInterval = false;
+    display.showReading(hasPlausibleValue, lastTemperature, lastHumidity, valid, lightSensor.getLightPercent());
+
+    if (!hasPlausibleValue) {
+        // The gateway requires a numeric temperature in range; never invent one
+        if (!waitingLogged) {
+            Serial.println("[Reading] Waiting for a first plausible probe value");
+            waitingLogged = true;
         }
-
-        if (AppConfig::ENABLE_SERIAL_LOGS && desired != lastIndicator) {
-            Serial.printf("[Signal] LED state -> %s\n", indicatorName(desired));
-        }
-        lastIndicator = desired;
+        return;
     }
 
-    const bool alarmRequested =
-        (desired == 1) &&
-        !(directives.hasBuzzerMuted && directives.buzzerMuted);
+    ReadingSample sample;
+    sample.temperatureCelsius = lastTemperature;
+    sample.humidityPercent = lastHumidity;
+    sample.sensorValid = valid;
+    sample.sensorFailures = invalidSamples;
+    sample.lightPercent = lightSensor.getLightPercent();
+    sample.presence = presence;
+    sample.presenceAvailable = true;
+    sample.sequence = ++readingSequence;
+    sample.bootId = bootId;
+    sample.uptimeMs = millis();
+    sample.capturedEpoch = 0; // The gateway stamps the reception time
 
-    if (force || alarmRequested != lastBuzzerAlarm) {
-        buzzer.handle(alarmRequested ? Buzzer::ALARM_ON_COMMAND
-                                     : Buzzer::ALARM_OFF_COMMAND);
-        lastBuzzerAlarm = alarmRequested;
+    Serial.printf("[Reading] #%lu T=%.1f C H=%.1f %% light=%ld %% presence=%d valid=%d\n",
+                  static_cast<unsigned long>(sample.sequence), sample.temperatureCelsius,
+                  sample.humidityPercent, static_cast<long>(sample.lightPercent),
+                  sample.presence ? 1 : 0, sample.sensorValid ? 1 : 0);
+    enqueueTelemetryPayload(std::make_unique<ReadingPackage>(sample));
+}
+
+void IceTrackDevice::reportLongPress() {
+    ButtonEventSample sample;
+    sample.eventNumber = ++buttonSequence;
+    sample.bootId = bootId;
+    sample.uptimeMs = millis();
+    Serial.println("[Button] Long press detected; notifying the gateway now");
+    enqueueHighPriorityPayload(std::make_unique<ButtonEventPackage>(sample));
+}
+
+void IceTrackDevice::handle(const Command command) {
+    switch (command.identifier) {
+        case DeviceCommands::DIRECTIVES_UPDATED:
+            signaler.applyDirectives(command.payload);
+            break;
+        case DeviceCommands::LINK_STATE_CHANGED:
+            signaler.setLinkLost(command.payload != 0);
+            break;
+        case DeviceCommands::BUTTON_FEEDBACK:
+            signaler.playFeedback(static_cast<ButtonFeedback>(command.payload));
+            break;
+        default:
+            break;
     }
 }
 
-bool IceTrackDevice::connectionLost() const {
-    return consecutiveFailures >= AppConfig::OFFLINE_FAILURE_THRESHOLD;
+void IceTrackDevice::processQueuedTelemetryData(const TelemetryPackage* rawQueueItemPayload) const {
+    if (rawQueueItemPayload == nullptr || uplink == nullptr) {
+        return;
+    }
+    // Only IceTrack packages are enqueued: the diagnostics command is never sent
+    const auto* package = static_cast<const IceTrackPackage*>(rawQueueItemPayload);
+    if (package->kind() == PackageKind::ButtonEvent) {
+        uplink->sendButtonEvent(*static_cast<const ButtonEventPackage*>(package));
+    } else {
+        uplink->bufferReading(static_cast<const ReadingPackage*>(package)->getSample());
+    }
 }
 
-bool IceTrackDevice::maintenanceActive() const {
-    return directives.hasMaintenance && directives.maintenanceActive;
-}
-
-const char* IceTrackDevice::indicatorName(uint8_t indicator) const {
-    switch (indicator) {
-        case 1: return "EXCURSION (blinking red)";
-        case 2: return "CONNECTION_LOST (solid amber)";
-        case 3: return "MAINTENANCE (solid blue)";
-        case 0:
-        default: return "NORMAL (solid green)";
+void IceTrackDevice::maintainNetworkServices() const {
+    if (uplink != nullptr) {
+        uplink->service();
     }
 }
