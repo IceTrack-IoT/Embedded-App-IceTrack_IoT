@@ -152,8 +152,12 @@ constexpr uint32_t BACKOFF_JITTER_MS = 250;
 /** @brief Gap between buffered readings while draining a backlog. */
 constexpr uint32_t BACKLOG_DRAIN_GAP_MS = 300;
 
-/** @brief HTTP connection and response timeout; a gateway on the local network answers well within it. */
-constexpr uint32_t HTTP_TIMEOUT_MS = 3000;
+/**
+ * @brief HTTP connection and response timeout. A gateway on the local network answers well within 3 s.
+ * The Wokwi simulation reaches the gateway over HTTPS through a Cloudflare tunnel, whose TLS handshake
+ * can take longer, so it gets 10 s; otherwise the first attempts fail and the link shows as lost.
+ */
+constexpr uint32_t HTTP_TIMEOUT_MS = SIMULATION ? 10000 : 3000;
 
 /** @brief RAM buffer for link outages: 360 readings is one hour at 10 s. */
 constexpr uint16_t READING_BUFFER_CAPACITY = 360;
