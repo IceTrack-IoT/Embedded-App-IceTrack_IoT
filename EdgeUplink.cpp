@@ -15,7 +15,10 @@ EdgeUplink::EdgeUplink(Device& ownerDevice, EdgeGatewayClient& edgeGateway)
       droppedReadings(0),
       consecutiveFailures(0),
       nextAttemptMs(0),
-      linkLostReported(false) {}
+      linkLostReported(true),
+      knownMaintenance(false),
+      pressPending(false),
+      pendingPress{} {}
 
 void EdgeUplink::bufferReading(const ReadingSample& sample) {
     if (count == AppConfig::READING_BUFFER_CAPACITY) {
@@ -32,10 +35,66 @@ void EdgeUplink::bufferReading(const ReadingSample& sample) {
 
 void EdgeUplink::service() {
     gateway.service();
-    if (count == 0 || static_cast<int32_t>(millis() - nextAttemptMs) < 0) {
+    if (static_cast<int32_t>(millis() - nextAttemptMs) < 0) {
         return;
     }
-    sendOldestReading();
+    if (pressPending) {
+        sendPendingPress();
+        return;
+    }
+    if (count > 0) {
+        sendOldestReading();
+    }
+}
+
+void EdgeUplink::sendPendingPress() {
+    if (!gateway.isReachable()) {
+        registerFailure(0);
+        return;
+    }
+    const ButtonEventPackage package(pendingPress);
+    EdgeResponse response;
+    if (!gateway.postButtonEvent(package, response)) {
+        if (response.isPermanentRejection()) {
+            Serial.printf("[Uplink] Pending press rejected (status %d); following the gateway\n",
+                          response.statusCode);
+            pressPending = false;
+            forwardMaintenanceOverride(DeviceCommands::MaintenanceOverride::NONE);
+            registerSuccess();
+            return;
+        }
+        registerFailure(response.statusCode);
+        return;
+    }
+    Serial.printf("[Uplink] Pending press delivered (status %d, origin %s, expires %s)\n",
+                  response.statusCode, response.maintenanceOrigin, response.maintenanceExpiresAt);
+    pressPending = false;
+    registerSuccess();
+    forwardDirectives(response);
+    forwardMaintenanceOverride(DeviceCommands::MaintenanceOverride::NONE);
+    if (response.feedback == ButtonFeedback::RejectedDailyLimit) {
+        // The device already started maintenance on its own; the gateway refused it
+        forwardButtonFeedback(response.feedback);
+    }
+}
+
+void EdgeUplink::toggleMaintenanceOffline(const ButtonEventSample& sample) {
+    if (pressPending) {
+        // Two presses cancel each other: the gateway never needs to hear about them
+        pressPending = false;
+        Serial.println("[Uplink] Gateway unreachable: second press cancels the pending one");
+        forwardMaintenanceOverride(DeviceCommands::MaintenanceOverride::NONE);
+        forwardButtonFeedback(knownMaintenance ? ButtonFeedback::Activated : ButtonFeedback::Deactivated);
+        return;
+    }
+    pressPending = true;
+    pendingPress = sample;
+    const bool maintenanceOn = !knownMaintenance;
+    Serial.printf("[Uplink] Gateway unreachable: maintenance %s on the device; press kept for the gateway\n",
+                  maintenanceOn ? "started" : "closed");
+    forwardMaintenanceOverride(maintenanceOn ? DeviceCommands::MaintenanceOverride::ON
+                                             : DeviceCommands::MaintenanceOverride::OFF);
+    forwardButtonFeedback(maintenanceOn ? ButtonFeedback::Activated : ButtonFeedback::Deactivated);
 }
 
 void EdgeUplink::sendOldestReading() {
@@ -75,17 +134,23 @@ void EdgeUplink::sendOldestReading() {
 }
 
 void EdgeUplink::sendButtonEvent(const ButtonEventPackage& package) {
-    if (!gateway.isReachable()) {
-        Serial.println("[Uplink] Button press not applied: gateway unreachable");
-        forwardButtonFeedback(ButtonFeedback::NoLink);
+    if (pressPending || !gateway.isReachable()) {
+        toggleMaintenanceOffline(package.getSample());
         return;
     }
     EdgeResponse response;
     if (!gateway.postButtonEvent(package, response)) {
-        Serial.printf("[Uplink] Button press not applied (status %d)\n", response.statusCode);
-        forwardButtonFeedback(ButtonFeedback::NoLink);
+        if (response.isPermanentRejection()) {
+            Serial.printf("[Uplink] Button press rejected (status %d)\n", response.statusCode);
+            forwardButtonFeedback(ButtonFeedback::NoLink);
+            return;
+        }
+        Serial.printf("[Uplink] Button press not delivered (status %d)\n", response.statusCode);
+        registerFailure(response.statusCode);
+        toggleMaintenanceOffline(package.getSample());
         return;
     }
+    registerSuccess();
     Serial.printf("[Uplink] Button press delivered (status %d, origin %s, expires %s)\n",
                   response.statusCode, response.maintenanceOrigin, response.maintenanceExpiresAt);
     forwardDirectives(response);
@@ -143,11 +208,16 @@ void EdgeUplink::forwardDirectives(const EdgeResponse& response) {
     }
     if (response.hasMaintenance) {
         flags |= HAS_MAINTENANCE;
+        knownMaintenance = response.maintenanceActive;
         if (response.maintenanceActive) {
             flags |= MAINTENANCE_ACTIVE;
         }
     }
     device.enqueueCommand(&device, Command(DeviceCommands::DIRECTIVES_UPDATED, flags));
+}
+
+void EdgeUplink::forwardMaintenanceOverride(const int32_t mode) {
+    device.enqueueCommand(&device, Command(DeviceCommands::MAINTENANCE_OVERRIDE, mode));
 }
 
 void EdgeUplink::forwardButtonFeedback(const ButtonFeedback feedback) {

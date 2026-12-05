@@ -16,7 +16,8 @@
  * Line 1 shows temperature, humidity and light level, for example "  5.0C 60% L 12%";
  * an invalid probe reading shows "SENSOR?" instead of the values. Line 2 shows the
  * indication in plain text: NORMAL, EXCURSION (or EXCURSION SILENC when the buzzer is
- * silenced), MANTENIMIENTO, SIN ENLACE or PRUEBA SENAL. The HD44780 has no accented
+ * silenced), MANTENIMIENTO (MANT. SIN ENLACE while the gateway is unreachable), SIN ENLACE,
+ * CONECTANDO EDGE until the gateway accepts the first reading, or PRUEBA SENAL. The HD44780 has no accented
  * characters, so the texts are plain ASCII.
  *
  * Every method runs in the framework sampler task, the only task that drives actuators.
@@ -62,8 +63,10 @@ public:
      * @brief Composes the state line.
      * @param indication Indication shown by the status strip.
      * @param buzzerMuted True while the technician silenced the buzzer.
+     * @param linkLost True while no reading reaches the gateway.
+     * @param everLinked False until the gateway accepted the first reading.
      */
-    void showIndication(StatusSignaler::Indication indication, bool buzzerMuted);
+    void showIndication(StatusSignaler::Indication indication, bool buzzerMuted, bool linkLost, bool everLinked);
 
     /** @brief Writes the pending lines to the LCD when they differ from the ones shown. */
     void refresh();

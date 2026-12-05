@@ -19,6 +19,12 @@
  * dropping the oldest one only when the buffer is full. Button events bypass the buffer
  * and are sent at once. Gateway directives and link transitions are marshalled back to
  * the sampler task through Device::enqueueCommand(), which owns the LED and the buzzer.
+ *
+ * The link counts as up only while readings reach the gateway: it starts down and comes up
+ * with the first accepted reading. A long press that cannot reach the gateway still toggles
+ * maintenance on the device (maintenance override) and is kept; it is delivered before the
+ * buffered readings once the gateway answers again, and the gateway's answer replaces the
+ * override. A second press before that cancels the first one.
  */
 class EdgeUplink {
 private:
@@ -31,9 +37,27 @@ private:
     uint8_t consecutiveFailures;    ///< Consecutive failed transmissions.
     uint32_t nextAttemptMs;         ///< Uptime of the next allowed transmission.
     bool linkLostReported;          ///< Link-lost state last reported to the sampler.
+    bool knownMaintenance;          ///< Maintenance state in the gateway's last answer.
+    bool pressPending;              ///< A long press waits for the gateway.
+    ButtonEventSample pendingPress; ///< The press that waits for the gateway.
 
     /** @brief Sends the oldest buffered reading. */
     void sendOldestReading();
+
+    /** @brief Delivers the long press that waited for the gateway. */
+    void sendPendingPress();
+
+    /**
+     * @brief Toggles maintenance on the device for a press the gateway did not receive.
+     * @param sample The press.
+     */
+    void toggleMaintenanceOffline(const ButtonEventSample& sample);
+
+    /**
+     * @brief Marshals a maintenance override to the sampler task.
+     * @param mode DeviceCommands::MaintenanceOverride value.
+     */
+    void forwardMaintenanceOverride(int32_t mode);
 
     /**
      * @brief Records a failed transmission and schedules the next attempt.

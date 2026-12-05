@@ -4,6 +4,7 @@
  */
 
 #include "StatusSignaler.h"
+#include "AppConfig.h"
 #include "DeviceCommands.h"
 
 namespace {
@@ -17,7 +18,10 @@ StatusSignaler::StatusSignaler(StatusStrip& statusStrip, SignalBuzzer& statusBuz
       alarmActive(false),
       buzzerMuted(false),
       maintenanceActive(false),
-      linkLost(false),
+      linkLost(true),
+      everLinked(false),
+      maintenanceOverride(DeviceCommands::MaintenanceOverride::NONE),
+      overrideStartedMs(0),
       signalTestRunning(false),
       signalTestStartedMs(0),
       beepsRemaining(0),
@@ -31,9 +35,11 @@ StatusSignaler::StatusSignaler(StatusStrip& statusStrip, SignalBuzzer& statusBuz
       buzzerOn(false) {}
 
 void StatusSignaler::begin() {
-    showColor(StatusColors::GREEN, true);
+    // Not connected until the gateway accepts the first reading
+    shownIndication = Indication::LinkLost;
+    showColor(StatusColors::AMBER, true);
     driveBuzzer(false);
-    Serial.printf("[Signal] LED -> %s\n", indicationName(Indication::Normal));
+    Serial.printf("[Signal] LED -> %s\n", indicationName(Indication::LinkLost));
 }
 
 void StatusSignaler::applyDirectives(const int32_t flags) {
@@ -56,6 +62,46 @@ void StatusSignaler::applyDirectives(const int32_t flags) {
 
 void StatusSignaler::setLinkLost(const bool lost) {
     linkLost = lost;
+    if (!lost) {
+        everLinked = true;
+    }
+}
+
+void StatusSignaler::setMaintenanceOverride(const int32_t mode) {
+    maintenanceOverride = mode;
+    overrideStartedMs = millis();
+    switch (mode) {
+        case DeviceCommands::MaintenanceOverride::ON:
+            Serial.println("[Signal] Gateway unreachable: maintenance started on the device");
+            break;
+        case DeviceCommands::MaintenanceOverride::OFF:
+            Serial.println("[Signal] Gateway unreachable: maintenance closed on the device");
+            break;
+        default:
+            Serial.println("[Signal] Maintenance follows the gateway again");
+            break;
+    }
+}
+
+bool StatusSignaler::isMaintenanceEffective() const {
+    if (maintenanceOverride == DeviceCommands::MaintenanceOverride::ON) {
+        return true;
+    }
+    if (maintenanceOverride == DeviceCommands::MaintenanceOverride::OFF) {
+        return false;
+    }
+    return maintenanceActive;
+}
+
+void StatusSignaler::acknowledgePress() {
+    if (beepsRemaining > 0) {
+        return; // A feedback pattern is already playing
+    }
+    beepsRemaining = 1;
+    beepOnMs = PRESS_CHIRP_MS;
+    beepOffMs = 0;
+    beepPhaseOn = true;
+    beepPhaseStartedMs = millis();
 }
 
 void StatusSignaler::playFeedback(const ButtonFeedback feedback) {
@@ -90,11 +136,11 @@ StatusSignaler::Indication StatusSignaler::resolveIndication() const {
     if (signalTestRunning) {
         return Indication::SignalTest;
     }
+    if (isMaintenanceEffective()) {
+        return Indication::Maintenance;
+    }
     if (linkLost) {
         return Indication::LinkLost;
-    }
-    if (maintenanceActive) {
-        return Indication::Maintenance;
     }
     if (alarmActive) {
         return Indication::Excursion;
@@ -122,6 +168,11 @@ void StatusSignaler::tick(const uint32_t nowMs) {
     if (signalTestRunning && nowMs - signalTestStartedMs >= TEST_STEP_MS * TEST_STEPS) {
         signalTestRunning = false;
         Serial.println("[Signal] Signalling test finished; back to the real state");
+    }
+    if (maintenanceOverride == DeviceCommands::MaintenanceOverride::ON &&
+        nowMs - overrideStartedMs >= AppConfig::LOCAL_MAINTENANCE_WINDOW_MS) {
+        maintenanceOverride = DeviceCommands::MaintenanceOverride::NONE;
+        Serial.println("[Signal] Maintenance started on the device expired");
     }
 
     const Indication indication = resolveIndication();

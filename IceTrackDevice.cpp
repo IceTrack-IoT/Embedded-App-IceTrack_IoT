@@ -92,7 +92,8 @@ void IceTrackDevice::on(const Event event) {
     switch (event.identifier) {
         case SIGNAL_TICK_EVENT_IDENTIFIER:
             signaler.tick(millis());
-            display.showIndication(signaler.getIndication(), signaler.isBuzzerMuted());
+            display.showIndication(signaler.getIndication(), signaler.isBuzzerMuted(), signaler.isLinkLost(),
+                                   signaler.hasEverLinked());
             display.refresh();
             return;
         case SAMPLE_TICK_EVENT_IDENTIFIER:
@@ -195,6 +196,7 @@ void IceTrackDevice::reportLongPress() {
     sample.bootId = bootId;
     sample.uptimeMs = millis();
     Serial.println("[Button] Long press detected; notifying the gateway now");
+    signaler.acknowledgePress();
     enqueueHighPriorityPayload(std::make_unique<ButtonEventPackage>(sample));
 }
 
@@ -208,6 +210,9 @@ void IceTrackDevice::handle(const Command command) {
             break;
         case DeviceCommands::BUTTON_FEEDBACK:
             signaler.playFeedback(static_cast<ButtonFeedback>(command.payload));
+            break;
+        case DeviceCommands::MAINTENANCE_OVERRIDE:
+            signaler.setMaintenanceOverride(command.payload);
             break;
         default:
             break;

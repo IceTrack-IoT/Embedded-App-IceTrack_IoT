@@ -16,14 +16,19 @@
  *
  * Indications, from highest to lowest priority:
  * - Signalling test: colour sequence with chirps, then back to the real state.
- * - Link lost: solid amber.
- * - Maintenance: solid blue, alarm buzzer silenced.
+ * - Maintenance: solid blue, alarm buzzer silenced, also while the gateway is unreachable.
+ * - Link lost: solid amber; also shown from boot until the gateway accepts the first reading,
+ *   because the device only counts as connected while its data reaches the gateway.
  * - Excursion: blinking red and intermittent buzzer unless silenced.
  * - Normal: solid green.
  *
- * Button feedback beeps (two for activation, one for deactivation, three short ones for
- * a rejected press) play over any indication. tick() must be called from the sampler
- * task at the framework base tick.
+ * Maintenance follows the gateway, except while a button press could not reach it: the device
+ * then decides on its own (maintenance override) until the gateway confirms the press, or for at
+ * most one BUTTON window.
+ *
+ * A short chirp acknowledges a long press as soon as it is detected. Button feedback beeps (two
+ * for activation, one for deactivation, three short ones for a rejected press) play over any
+ * indication. tick() must be called from the sampler task at the framework base tick.
  */
 class StatusSignaler {
 public:
@@ -46,6 +51,7 @@ private:
     static constexpr uint32_t TEST_STEP_MS = 500;           ///< Duration of each test colour.
     static constexpr uint8_t TEST_STEPS = 8;                ///< Colours shown during the test.
     static constexpr uint32_t TEST_CHIRP_MS = 80;           ///< Chirp length at each test step.
+    static constexpr uint32_t PRESS_CHIRP_MS = 60;          ///< Chirp that acknowledges a long press.
 
     StatusStrip& strip;     ///< WS2812 status strip.
     SignalBuzzer& buzzer;   ///< Active or passive buzzer.
@@ -53,7 +59,10 @@ private:
     bool alarmActive;        ///< The gateway reports an open excursion.
     bool buzzerMuted;        ///< The technician silenced the buzzer.
     bool maintenanceActive;  ///< A maintenance window is active.
-    bool linkLost;           ///< The gateway is unreachable.
+    bool linkLost;           ///< The gateway is unreachable or has not accepted a reading yet.
+    bool everLinked;         ///< The gateway accepted at least one reading since boot.
+    int32_t maintenanceOverride; ///< DeviceCommands::MaintenanceOverride value.
+    uint32_t overrideStartedMs;  ///< Uptime when the override started.
     bool signalTestRunning;  ///< The diagnostic sequence is playing.
     uint32_t signalTestStartedMs; ///< Uptime when the sequence started.
 
@@ -73,6 +82,12 @@ private:
      * @return The indication that must be shown now.
      */
     [[nodiscard]] Indication resolveIndication() const;
+
+    /**
+     * @brief Returns whether maintenance applies, the override taking precedence.
+     * @return True while a maintenance window is active.
+     */
+    [[nodiscard]] bool isMaintenanceEffective() const;
 
     /**
      * @brief Applies a colour when it differs from the current one.
@@ -130,6 +145,15 @@ public:
      */
     void playFeedback(ButtonFeedback feedback);
 
+    /** @brief Chirps once so the technician knows the long press was detected. */
+    void acknowledgePress();
+
+    /**
+     * @brief Decides maintenance on the device while a press could not reach the gateway.
+     * @param mode DeviceCommands::MaintenanceOverride value; NONE follows the gateway again.
+     */
+    void setMaintenanceOverride(int32_t mode);
+
     /**
      * @brief Advances blinking, beeping and the diagnostic sequence.
      * @param nowMs Current uptime.
@@ -147,6 +171,18 @@ public:
      * @return True while the buzzer is silenced.
      */
     [[nodiscard]] bool isBuzzerMuted() const { return buzzerMuted; }
+
+    /**
+     * @brief Tells whether the gateway is unreachable right now.
+     * @return True while no reading reaches the gateway.
+     */
+    [[nodiscard]] bool isLinkLost() const { return linkLost; }
+
+    /**
+     * @brief Tells whether the gateway ever accepted a reading since boot.
+     * @return False while the device is still connecting.
+     */
+    [[nodiscard]] bool hasEverLinked() const { return everLinked; }
 };
 
 #endif // ICETRACK_STATUS_SIGNALER_H

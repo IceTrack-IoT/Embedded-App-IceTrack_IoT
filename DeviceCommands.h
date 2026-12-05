@@ -27,6 +27,22 @@ constexpr int LINK_STATE_CHANGED = 1001;
 constexpr int BUTTON_FEEDBACK = 1002;
 
 /**
+ * @brief Maintenance decided on the device while the gateway is unreachable; the payload is a
+ * MaintenanceOverride value.
+ */
+constexpr int MAINTENANCE_OVERRIDE = 1003;
+
+/**
+ * @namespace MaintenanceOverride
+ * @brief Payloads of MAINTENANCE_OVERRIDE.
+ */
+namespace MaintenanceOverride {
+constexpr int32_t NONE = 0; ///< Follow the gateway again.
+constexpr int32_t ON = 1;   ///< Maintenance on until the gateway confirms the press.
+constexpr int32_t OFF = 2;  ///< Maintenance off until the gateway confirms the press.
+} // namespace MaintenanceOverride
+
+/**
  * @namespace DirectiveFlags
  * @brief Bits of the DIRECTIVES_UPDATED payload.
  */

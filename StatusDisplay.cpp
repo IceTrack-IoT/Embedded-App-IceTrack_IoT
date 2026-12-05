@@ -37,17 +37,18 @@ void StatusDisplay::showReading(const bool hasValue, const float temperatureCels
     }
 }
 
-void StatusDisplay::showIndication(const StatusSignaler::Indication indication, const bool buzzerMuted) {
+void StatusDisplay::showIndication(const StatusSignaler::Indication indication, const bool buzzerMuted,
+                                   const bool linkLost, const bool everLinked) {
     const char* text;
     switch (indication) {
         case StatusSignaler::Indication::Excursion:
             text = buzzerMuted ? "EXCURSION SILENC" : "EXCURSION";
             break;
         case StatusSignaler::Indication::Maintenance:
-            text = "MANTENIMIENTO";
+            text = linkLost ? "MANT. SIN ENLACE" : "MANTENIMIENTO";
             break;
         case StatusSignaler::Indication::LinkLost:
-            text = "SIN ENLACE";
+            text = everLinked ? "SIN ENLACE" : "CONECTANDO EDGE";
             break;
         case StatusSignaler::Indication::SignalTest:
             text = "PRUEBA SENAL";

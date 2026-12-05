@@ -103,6 +103,12 @@ constexpr uint32_t BASE_TICK_MS = 50;
 /** @brief Period between two readings sent to the edge gateway. */
 constexpr uint32_t READING_INTERVAL_MS = 10000;
 
+/**
+ * @brief Maintenance window opened by the button while the gateway is unreachable; it matches the
+ * gateway's BUTTON window.
+ */
+constexpr uint32_t LOCAL_MAINTENANCE_WINDOW_MS = 30UL * 60UL * 1000UL;
+
 /** @brief Long press that toggles the maintenance window. */
 constexpr uint32_t BUTTON_LONG_PRESS_MS = 3000;
 
@@ -124,14 +130,21 @@ constexpr uint32_t LIGHT_CALIBRATION_INTERVAL_MS = 1000;
 /** @brief PIR resynchronization poll (the PIR is also interrupt driven). */
 constexpr uint32_t PIR_POLL_MS = 1000;
 
-/** @brief Consecutive failed transmissions that switch the LED to amber. */
-constexpr uint8_t OFFLINE_FAILURE_THRESHOLD = 3;
+/**
+ * @brief Consecutive failed transmissions that switch the LED to amber.
+ *
+ * With the 3 s timeout and the 1 s first retry, an unreachable gateway shows in about 7 s.
+ */
+constexpr uint8_t OFFLINE_FAILURE_THRESHOLD = 2;
 
 /** @brief First retry delay; it doubles on every consecutive failure. */
 constexpr uint32_t INITIAL_BACKOFF_MS = 1000;
 
-/** @brief Retry delay ceiling. */
-constexpr uint32_t MAX_BACKOFF_MS = 60000;
+/**
+ * @brief Retry delay ceiling: one reading interval, so a gateway that is back is noticed within
+ * about 10 s however long the outage lasted.
+ */
+constexpr uint32_t MAX_BACKOFF_MS = 10000;
 
 /** @brief Upper bound of the random jitter added to every retry delay. */
 constexpr uint32_t BACKOFF_JITTER_MS = 250;
@@ -139,8 +152,8 @@ constexpr uint32_t BACKOFF_JITTER_MS = 250;
 /** @brief Gap between buffered readings while draining a backlog. */
 constexpr uint32_t BACKLOG_DRAIN_GAP_MS = 300;
 
-/** @brief HTTP connection and response timeout. */
-constexpr uint32_t HTTP_TIMEOUT_MS = 5000;
+/** @brief HTTP connection and response timeout; a gateway on the local network answers well within it. */
+constexpr uint32_t HTTP_TIMEOUT_MS = 3000;
 
 /** @brief RAM buffer for link outages: 360 readings is one hour at 10 s. */
 constexpr uint16_t READING_BUFFER_CAPACITY = 360;
