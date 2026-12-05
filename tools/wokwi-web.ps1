@@ -31,7 +31,8 @@
 #>
 param(
     [string]$FrameworkPath = "",
-    [switch]$ArduinoIde
+    [switch]$ArduinoIde,
+    [string]$WokwiEdgeUrl = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -110,6 +111,17 @@ foreach ($name in ($needed | Sort-Object)) {
     Copy-Source $frameworkFiles[$name] (Join-Path $output $name)
 }
 if (-not $ArduinoIde) {
+    # Wokwi only provides the DHT22 part: the simulation must read it, whatever the local flag says
+    $wokwiProvisioning = Join-Path $output "Provisioning.h"
+    $wokwiText = [System.IO.File]::ReadAllText($wokwiProvisioning)
+    $wokwiText = $wokwiText -replace 'constexpr bool SIMULATION = false;', 'constexpr bool SIMULATION = true;'
+    # Wokwi cannot reach the site LAN: it needs the public tunnel URL (-WokwiEdgeUrl)
+    if ($WokwiEdgeUrl) {
+        $wokwiText = $wokwiText -replace 'constexpr const char\* EDGE_BASE_URL = ".*?";', "constexpr const char* EDGE_BASE_URL = `"$WokwiEdgeUrl`";"
+    } else {
+        Write-Warning "No -WokwiEdgeUrl given: the Wokwi copy keeps the LAN URL, which Wokwi cannot reach."
+    }
+    [System.IO.File]::WriteAllText($wokwiProvisioning, $wokwiText, (New-Object System.Text.UTF8Encoding($false)))
     Copy-Item (Join-Path $root "diagram.json") $output
     [System.IO.File]::WriteAllText((Join-Path $output "libraries.txt"), "Adafruit NeoPixel`n",
         (New-Object System.Text.UTF8Encoding($false)))

@@ -56,7 +56,7 @@ Módulos LAFVIN conectados a los puertos S‑V‑G de la **LAFVIN ESP32 Expansio
 | Sensor de luz | IO34 | Entrada ADC1; sigue leyendo con el Wi-Fi activo. |
 | PIR | IO33 | |
 | Botón | IO32 | |
-| Tira RGB WS2812 | IO26 | Verde normal, rojo intermitente excursión, ámbar sin enlace, azul mantenimiento. |
+| Tira RGB WS2812 | IO26 | Verde normal, rojo intermitente excursión, ámbar sin enlace (y al arrancar hasta la primera lectura aceptada), azul mantenimiento (también sin enlace). |
 | Buzzer (activo) | IO25 | El receptor IR pegado al buzzer queda sin conectar. |
 | LCD 1602 I2C | Cualquiera de los dos **I2C** (SDA GPIO 21, SCL GPIO 22) | Dirección `0x27` (`LCD_I2C_ADDRESS`); contraste con el potenciómetro trasero. |
 
@@ -78,10 +78,12 @@ La tira usa un brillo de 40/255 para no forzar el regulador de 5 V.
 
 ```
   5.0C 60% L  4%      temperatura, humedad y nivel de luz ("SENSOR?" si el DHT falla)
-NORMAL                NORMAL, EXCURSION, EXCURSION SILENC, MANTENIMIENTO, SIN ENLACE, PRUEBA SENAL
+NORMAL                NORMAL, EXCURSION, EXCURSION SILENC, MANTENIMIENTO, MANT. SIN ENLACE,
+                      SIN ENLACE, CONECTANDO EDGE, PRUEBA SENAL
 ```
 
-Al arrancar muestra `IceTrack v<versión>` y `Conectando...`. Solo se escribe por I2C cuando el
+Al arrancar muestra `IceTrack v<versión>` y `Conectando...`, y luego `CONECTANDO EDGE` hasta que el
+edge acepta la primera lectura: el dispositivo solo cuenta como conectado mientras sus datos llegan al edge. Solo se escribe por I2C cuando el
 texto cambia. Sin LCD, pon `LCD_ENABLED = false` en `AppConfig.h`.
 
 ## Requisitos
@@ -228,10 +230,10 @@ $edge = "http://localhost:5000"
 | Historia | Paso | Resultado esperado |
 | --- | --- | --- |
 | US-26 esc. 1 | Arrancar con el edge disponible. | `[Uplink] 201 reading #n accepted` cada 10 s; LED verde. |
-| US-26 esc. 2 / US-39 esc. 2 | Detener el edge (o el túnel). | Reintentos `retry in 1000…60000 ms`; tras 3 fallos LED **ámbar**. Al reanudar el edge, el búfer se vacía en orden y vuelve el verde. |
+| US-26 esc. 2 / US-39 esc. 2 | Detener el edge (o el túnel). | Reintentos `retry in 1000…10000 ms`; tras 2 fallos (unos 7 s) LED **ámbar**. Al reanudar el edge se nota en 10 s como máximo, el búfer se vacía en orden y vuelve el verde. A los 30 s el edge avisa `DEVICE_LINK_LOST` a la nube. |
 | US-26 esc. 3 / US-51 esc. 1 | Mantener el botón 3 s. | Envío inmediato, `ACTIVATED`, LED **azul**, dos pitidos. |
 | US-51 esc. 3 | Mantener el botón 3 s otra vez. | `DEACTIVATED`, un pitido, vuelve el estado real. |
-| US-51 esc. 4 | Botón con el edge detenido. | Tres pitidos cortos, sin cambio. |
+| US-51 esc. 4 | Botón con el edge detenido. | Pitido corto al detectar la pulsación, dos pitidos y LED **azul** (`MANT. SIN ENLACE`): el mantenimiento empieza en el dispositivo y la pulsación se entrega al edge cuando vuelve el enlace. Otra pulsación antes lo cancela. Si el edge la rechaza por el límite diario, tres pitidos cortos. |
 | US-51 esc. 6 | Cuarta activación en 24 h. | `REJECTED_DAILY_LIMIT`, tres pitidos cortos. |
 | US-39 esc. 1 | DHT22 a 12 °C durante 2 min. | LED **rojo intermitente** y zumbador. |
 | US-51 esc. 5 | Con ventana del botón activa, DHT22 a 14 °C. | El edge cancela la ventana y abre la excursión al instante. |
