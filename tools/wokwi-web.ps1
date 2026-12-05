@@ -115,6 +115,9 @@ if (-not $ArduinoIde) {
     $wokwiProvisioning = Join-Path $output "Provisioning.h"
     $wokwiText = [System.IO.File]::ReadAllText($wokwiProvisioning)
     $wokwiText = $wokwiText -replace 'constexpr bool SIMULATION = false;', 'constexpr bool SIMULATION = true;'
+    # Wokwi only offers the open Wokwi-GUEST network
+    $wokwiText = $wokwiText -replace 'constexpr const char\* WIFI_SSID = ".*?";', 'constexpr const char* WIFI_SSID = "Wokwi-GUEST";'
+    $wokwiText = $wokwiText -replace 'constexpr const char\* WIFI_PASSWORD = ".*?";', 'constexpr const char* WIFI_PASSWORD = "";'
     # Wokwi cannot reach the site LAN: it needs the public tunnel URL (-WokwiEdgeUrl)
     if ($WokwiEdgeUrl) {
         $wokwiText = $wokwiText -replace 'constexpr const char\* EDGE_BASE_URL = ".*?";', "constexpr const char* EDGE_BASE_URL = `"$WokwiEdgeUrl`";"
